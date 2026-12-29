@@ -1,19 +1,12 @@
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
-using System.IO.Pipes;
-using System.Text;
-using System.Text.Json;
-using ModelContextProtocol;
-using ModelContextProtocol.Server;
 
 namespace RobotStudioMCP.Watchdog;
 
 internal sealed class PackagePathDiagnostics
 {
   public bool Installed { get; init; }
-  public string Method { get; init; } = "rspak";
-  public string PackageId { get; init; } = "RobotStudioMCP";
+  public string PackageId { get; init; } = string.Empty;
   public IReadOnlyList<string> SearchedRoots { get; init; } = Array.Empty<string>();
   public IReadOnlyList<string> MatchedPackages { get; init; } = Array.Empty<string>();
   public IReadOnlyList<string> Evidence { get; init; } = Array.Empty<string>();
@@ -72,40 +65,26 @@ internal sealed class RobotStudioAddinLoadClassification
 
 internal sealed class RobotStudioAddinLoadState
 {
-  public RobotStudioAddinLoadLogEvidence McpEvidence { get; init; } = new();
-  public RobotStudioAddinLoadClassification McpLoad { get; init; } = new();
-  public RobotStudioAddinLoadClassification RsaddinLoad { get; init; } = new();
-  public string? RsaddinId { get; init; }
+  public RobotStudioAddinLoadLogEvidence Evidence { get; init; } = new();
+  public RobotStudioAddinLoadClassification Load { get; init; } = new();
 }
 
-internal enum VerifyStage
+internal enum AddinReadinessStage
 {
   Passed,
-  Runtime,
-  Health,
-  McpInitialize,
-  AddinLoad,
-  License
+  Installation,
+  Process,
+  License,
+  AddinLoad
 }
 
-internal enum VerifyFailureType
-{
-  None,
-  HealthProbe,
-  McpInitialize,
-  RobotStudioLicense,
-  RobotStudioAddinLoad
-}
-
-[McpServerToolType]
 public sealed class RobotStudioHealthTools
 {
   internal const string DefaultUsageLogsRoot = @"C:\ProgramData\ABB\RobotStudio\UsageLogs";
   internal const string DefaultErrorLogsRoot = @"C:\ProgramData\ABB\RobotStudio\ErrorLogs";
+  internal const string NoTargetError = "Say which add-in to wait for: pass --rsaddin-path or --addin-id.";
+  private static readonly string[] AddinProgressEvents = ["AddinAdded", "AddinLoading", "AddinLoaded", "ActivatedPP"];
   private static readonly char[] LicenseFeatureSeparators = { '|', ';' };
-
-  private static readonly string WatchdogVersion =
-      typeof(RobotStudioHealthTools).Assembly.GetName().Version?.ToString() ?? "0.0.0";
 
   private static string? DefaultUserDistributionPackagesRoot
   {
@@ -132,7 +111,6 @@ public sealed class RobotStudioHealthTools
     _stateStore = stateStore;
   }
 
-  [McpServerTool(ReadOnly = true, Title = "RobotStudio process status"), Description("Check if RobotStudio process is running on this machine.")]
   public object GetRobotStudioProcessStatus()
   {
     var processes = Process.GetProcessesByName("RobotStudio");
@@ -148,75 +126,11 @@ public sealed class RobotStudioHealthTools
     };
   }
 
-  [McpServerTool(ReadOnly = true), Description("Check whether the RobotStudio add-in's internal pipe is reachable.")]
-  public async Task<object> CheckAddinEndpoint(
-      [Description("Optional pipe name override. Default: derived from the tracked RobotStudio process id.")] string? pipeName = null)
-  {
-    if (!TryResolveAddinPipeName(pipeName, out var resolvedPipeName, out var pipeNameError))
-    {
-      return new { reachable = false, error = pipeNameError };
-    }
-
-    var (ok, toolCount, serverName, serverVersion, error) = await PingAddinPipe(resolvedPipeName, probeTimeoutMs: 2000);
-    return new { reachable = ok, pipeName = resolvedPipeName, toolCount, serverName, serverVersion, error };
-  }
-
-  [McpServerTool(ReadOnly = true), Description("Checks if a RobotStudio station is active/open, via the add-in's check_active_station tool.")]
-  public async Task<object> GetActiveStationStatus(
-      [Description("Optional pipe name override. Default: derived from the tracked RobotStudio process id.")] string? pipeName = null,
-      [Description("Probe timeout in milliseconds.")] int probeTimeoutMs = 2000)
-  {
-    if (!TryResolveAddinPipeName(pipeName, out var resolvedPipeName, out var pipeNameError))
-    {
-      return new { ok = false, error = pipeNameError };
-    }
-
-    return await CallAddinTool(resolvedPipeName, "check_active_station", probeTimeoutMs);
-  }
-
-  // Mirrors RobotStudioMCP.AddIn.PipeNameForProcess in RobotStudioMCP.AddinMain exactly; duplicated
-  // rather than shared via a project reference because the watchdog has no other reason to depend on
-  // the add-in project (which pulls in the RobotStudio SDK ref assemblies). If this format ever
-  // changes, it has to change in both places.
-  private static string PipeNameForProcess(int processId) => $"RobotStudioMCP-Addin-{processId}";
-
-  private bool TryResolveAddinPipeName(string? pipeNameOverride, out string pipeName, out string? error)
-  {
-    pipeName = string.Empty;
-    error = null;
-
-    if (!string.IsNullOrWhiteSpace(pipeNameOverride))
-    {
-      pipeName = pipeNameOverride;
-      return true;
-    }
-
-    var trackedProcessId = _stateStore.Current.ProcessId;
-    if (trackedProcessId is null)
-    {
-      error = "No tracked RobotStudio process; start one first or pass an explicit pipeName.";
-      return false;
-    }
-
-    pipeName = PipeNameForProcess(trackedProcessId.Value);
-    return true;
-  }
-
-  [McpServerTool(ReadOnly = true), Description("Verify installed add-in package presence using RobotStudio distribution package roots.")]
-  public static object VerifyAddinInstallation(
-      [Description("Expected package ID/prefix. Default: RobotStudioMCP")] string packageId = "RobotStudioMCP",
-      [Description("Optional override for primary distribution package root.")] string? distributionPackagesRoot = null,
-      [Description("Optional override for secondary distribution package root.")] string? distributionPackagesRoot2 = null)
-  {
-    return ToInstallationPayload(ScanPackagePaths(packageId, distributionPackagesRoot, distributionPackagesRoot2));
-  }
-
-  [McpServerTool(ReadOnly = true), Description("Discover recent RobotStudio usage/error log files in ProgramData locations.")]
   public static object DiscoverRobotStudioLogs(
-      [Description("Log kind: usage, error, or all.")] string kind = "all",
-      [Description("Maximum files to return per log kind.")] int maxFilesPerKind = 5,
-      [Description("Optional override for UsageLogs root.")] string? usageLogsRoot = null,
-      [Description("Optional override for ErrorLogs root.")] string? errorLogsRoot = null)
+      string kind = "all",
+      int maxFilesPerKind = 5,
+      string? usageLogsRoot = null,
+      string? errorLogsRoot = null)
   {
     maxFilesPerKind = Math.Clamp(maxFilesPerKind, 1, 50);
     var normalizedKind = NormalizeLogKind(kind);
@@ -236,13 +150,12 @@ public sealed class RobotStudioHealthTools
     };
   }
 
-  [McpServerTool(ReadOnly = true), Description("Read the tail of a RobotStudio .rslog file for troubleshooting.")]
   public static object ReadRobotStudioLogTail(
-      [Description("Full path to a RobotStudio .rslog file, under the UsageLogs or ErrorLogs root.")] string logPath,
-      [Description("Maximum number of lines to return from the end of the file.")] int tailLines = 100,
-      [Description("Maximum total characters to return.")] int maxChars = 12000,
-      [Description("Optional override for UsageLogs root (must match the root 'logPath' was discovered under).")] string? usageLogsRoot = null,
-      [Description("Optional override for ErrorLogs root (must match the root 'logPath' was discovered under).")] string? errorLogsRoot = null)
+      string logPath,
+      int tailLines = 100,
+      int maxChars = 12000,
+      string? usageLogsRoot = null,
+      string? errorLogsRoot = null)
   {
     var normalizedPath = (logPath ?? string.Empty).Trim();
     tailLines = Math.Clamp(tailLines, 1, 1000);
@@ -355,334 +268,154 @@ public sealed class RobotStudioHealthTools
     return true;
   }
 
-  [McpServerTool(ReadOnly = true), Description("Verify the installed MCP add-in is ready and, when requested, classify an optional rsaddin by package-path info, RobotStudio logs, and the add-in's internal pipe, with retries.")]
-  public async Task<object> VerifyAddinMcpReady(
-      [Description("Optional pipe name override. Default: derived from the tracked RobotStudio process id.")] string? pipeName = null,
-      [Description("Total timeout seconds for retry loop.")] int timeoutSeconds = 30,
-      [Description("Delay between retries in milliseconds.")] int retryDelayMs = 500,
-      [Description("Require package-path verification to pass before runtime readiness is considered ready.")] bool requireInstalled = false,
-      [Description("Expected installed package ID/prefix for package-path verification.")] string packageId = "RobotStudioMCP",
-      [Description("Optional override for UsageLogs root.")] string? usageLogsRoot = null,
-      [Description("Optional override for ErrorLogs root.")] string? errorLogsRoot = null,
-      [Description("Optional override for primary distribution package root.")] string? distributionPackagesRoot = null,
-      [Description("Optional override for secondary distribution package root.")] string? distributionPackagesRoot2 = null,
-      [Description("Optional rsaddin path used for launch; used only for rsaddin log classification.")] string? rsaddinPath = null,
-      [Description("Per-probe timeout in milliseconds for the add-in pipe ping.")] int probeTimeoutMs = 2000,
-      [Description("Require AddinLoaded log evidence and no load-failure evidence before ready=true.")] bool requireAddinLoaded = false,
-      IProgress<ProgressNotificationValue>? progress = null,
+  /// <summary>
+  /// Waits until one add-in has a load outcome in the logs of the tracked RobotStudio process.
+  /// The target is the add-in behind <paramref name="rsaddinPath"/>, or <paramref name="addinId"/> for one
+  /// that is already installed (and to override the id when RobotStudio logs another name than the file's).
+  /// </summary>
+  public async Task<object> VerifyAddinReady(
+      string? rsaddinPath = null,
+      string? addinId = null,
+      int timeoutSeconds = 30,
+      int retryDelayMs = 500,
+      bool requireAddinLoaded = false,
+      bool requireInstalled = false,
+      string? packageId = null,
+      string? usageLogsRoot = null,
+      string? errorLogsRoot = null,
+      string? distributionPackagesRoot = null,
+      string? distributionPackagesRoot2 = null,
       CancellationToken cancellationToken = default)
   {
     timeoutSeconds = Math.Clamp(timeoutSeconds, 1, 300);
     retryDelayMs = Math.Clamp(retryDelayMs, 100, 5000);
-    probeTimeoutMs = Math.Clamp(probeTimeoutMs, 100, 10000);
 
-    if (!TryResolveAddinPipeName(pipeName, out var resolvedPipeName, out var pipeNameError))
+    var targetId = string.IsNullOrWhiteSpace(addinId) ? GetRsaddinId(rsaddinPath) : addinId.Trim();
+    if (targetId is null)
     {
-      return new { ready = false, pipeName, error = pipeNameError };
+      return new { ready = false, error = NoTargetError };
     }
 
-    var processStatus = GetRobotStudioProcessStatus();
-    var processJson = JsonSerializer.SerializeToElement(processStatus);
-    var trackedProcess = processJson.GetProperty("trackedProcess");
+    // Logs outlive the process that wrote them. Without a live process to tie them to, an "AddinLoaded"
+    // line from an earlier session would look like success.
+    if (!_stateStore.TryGetTrackedLiveProcess(out var process, out var notRunningReason))
+    {
+      return new { ready = false, addinId = targetId, error = $"No tracked RobotStudio process; start it with this tool first. {notRunningReason}" };
+    }
 
-    var packagePaths = ScanPackagePaths(packageId, distributionPackagesRoot, distributionPackagesRoot2);
-    var packagePathsPayload = ToPackagePathsPayload(packagePaths);
-    var packagePathsJson = JsonSerializer.SerializeToElement(packagePathsPayload);
-    var packagePathsOk = packagePathsJson.TryGetProperty("installed", out var installedProp) && installedProp.GetBoolean();
+    var processId = process.Id;
+    var sessionStartUtc = process.StartTime.ToUniversalTime();
 
-    var trackedStartUtc = trackedProcess.TryGetProperty("ProcessStartTimeUtc", out var trackedStartProp)
-        && trackedStartProp.ValueKind == JsonValueKind.String
-        && DateTime.TryParse(trackedStartProp.GetString(), out var parsedTrackedStartUtc)
-        ? parsedTrackedStartUtc.ToUniversalTime()
-        : (DateTime?)null;
+    var packageScan = ScanPackagePaths(
+        string.IsNullOrWhiteSpace(packageId) ? targetId : packageId,
+        distributionPackagesRoot,
+        distributionPackagesRoot2);
 
-    var licenseDiagnostics = ParseLatestUsageLogLicenseInfo(usageLogsRoot);
-    var licenseReadiness = EvaluateLicenseReadinessForAddinLoad(licenseDiagnostics);
-    var addinLoadState = GetAddinLoadState(packageId, rsaddinPath, usageLogsRoot, errorLogsRoot, trackedStartUtc, licenseDiagnostics);
-    var mcpAddinLogEvidence = addinLoadState.McpEvidence;
-    var mcpAddinLoad = addinLoadState.McpLoad;
-    var rsaddinLoad = addinLoadState.RsaddinLoad;
-    var rsaddinId = addinLoadState.RsaddinId;
-
-    var startedAtUtc = DateTime.UtcNow;
-    var deadline = startedAtUtc.AddSeconds(timeoutSeconds);
+    var stopwatch = Stopwatch.StartNew();
+    var timeout = TimeSpan.FromSeconds(timeoutSeconds);
     var attempts = 0;
+    var consecutiveSuccesses = 0;
+    AddinReadinessStage stage;
+    string? failureMessage;
     var timedOut = false;
-    string? lastPingError = null;
-    var addinReachable = false;
-    string? serverName = null;
-    string? serverVersion = null;
-    var failingStage = VerifyStage.Runtime;
-    var lastFailureType = VerifyFailureType.None;
-    string? lastFailureMessage = null;
-    DateTime? lastProbeAtUtc = null;
-    var licenseBlocksAddinLoad = licenseDiagnostics.Found
-        && string.Equals(licenseDiagnostics.LicenseLevel?.Trim(), "Free", StringComparison.OrdinalIgnoreCase);
-    var immediateAddinLoadFailure = IsDefinitiveAddinLoadFailure(mcpAddinLoad) || IsDefinitiveAddinLoadFailure(rsaddinLoad);
+    RobotStudioAddinLoadState loadState;
+    RobotStudioLicenseDiagnostics license;
 
-    if (licenseBlocksAddinLoad)
+    while (true)
     {
-      failingStage = VerifyStage.License;
-      lastFailureType = VerifyFailureType.RobotStudioLicense;
-      lastFailureMessage = licenseReadiness.reason;
-      lastProbeAtUtc = DateTime.UtcNow;
-    }
-    else if (immediateAddinLoadFailure)
-    {
-      var isLicenseFeatureMissing = rsaddinLoad.Code == "ADDIN_LOAD_LICENSE_FEATURE_MISSING";
-      failingStage = isLicenseFeatureMissing ? VerifyStage.License : VerifyStage.AddinLoad;
-      lastFailureType = isLicenseFeatureMissing ? VerifyFailureType.RobotStudioLicense : VerifyFailureType.RobotStudioAddinLoad;
-      lastFailureMessage = IsDefinitiveAddinLoadFailure(mcpAddinLoad)
-          ? (mcpAddinLoad.Evidence.Count > 0 ? mcpAddinLoad.Evidence[0] : mcpAddinLoad.Hint)
-          : (rsaddinLoad.Evidence.Count > 0 ? rsaddinLoad.Evidence[0] : rsaddinLoad.Hint);
-      lastProbeAtUtc = DateTime.UtcNow;
-    }
+      attempts++;
+      license = ParseLatestUsageLogLicenseInfo(usageLogsRoot, sessionStartUtc);
+      loadState = GetAddinLoadState(targetId, rsaddinPath, usageLogsRoot, errorLogsRoot, sessionStartUtc, license);
+      var load = loadState.Load;
 
-    if (!licenseBlocksAddinLoad && !immediateAddinLoadFailure)
-    {
-      while (DateTime.UtcNow <= deadline)
+      if (requireInstalled && !packageScan.Installed)
       {
-        attempts++;
-        lastProbeAtUtc = DateTime.UtcNow;
-        failingStage = VerifyStage.Health;
-
-        if (!licenseDiagnostics.Found)
-        {
-          licenseDiagnostics = ParseLatestUsageLogLicenseInfo(usageLogsRoot);
-          licenseReadiness = EvaluateLicenseReadinessForAddinLoad(licenseDiagnostics);
-        }
-
-        progress?.Report(new ProgressNotificationValue
-        {
-          Progress = Math.Clamp((float)((DateTime.UtcNow - startedAtUtc).TotalSeconds / timeoutSeconds), 0f, 1f),
-          Total = 1f,
-          Message = $"Probing add-in pipe (attempt {attempts})."
-        });
-
-        var pingResult = await PingAddinPipe(resolvedPipeName, probeTimeoutMs, cancellationToken);
-        if (pingResult.ok)
-        {
-          addinReachable = true;
-          serverName = pingResult.serverName;
-          serverVersion = pingResult.serverVersion;
-          failingStage = VerifyStage.Passed;
-          break;
-        }
-
-        lastPingError = pingResult.error;
-        lastFailureType = VerifyFailureType.HealthProbe;
-        lastFailureMessage = lastPingError;
-
-        addinLoadState = GetAddinLoadState(packageId, rsaddinPath, usageLogsRoot, errorLogsRoot, trackedStartUtc, licenseDiagnostics);
-        mcpAddinLogEvidence = addinLoadState.McpEvidence;
-        mcpAddinLoad = addinLoadState.McpLoad;
-        rsaddinLoad = addinLoadState.RsaddinLoad;
-        rsaddinId = addinLoadState.RsaddinId;
-
-        if (IsDefinitiveAddinLoadFailure(mcpAddinLoad) || IsDefinitiveAddinLoadFailure(rsaddinLoad))
-        {
-          var isLicenseFeatureMissing = rsaddinLoad.Code == "ADDIN_LOAD_LICENSE_FEATURE_MISSING";
-          failingStage = isLicenseFeatureMissing ? VerifyStage.License : VerifyStage.AddinLoad;
-          lastFailureType = isLicenseFeatureMissing ? VerifyFailureType.RobotStudioLicense : VerifyFailureType.RobotStudioAddinLoad;
-          lastFailureMessage = IsDefinitiveAddinLoadFailure(mcpAddinLoad)
-              ? (mcpAddinLoad.Evidence.Count > 0 ? mcpAddinLoad.Evidence[0] : mcpAddinLoad.Hint)
-              : (rsaddinLoad.Evidence.Count > 0 ? rsaddinLoad.Evidence[0] : rsaddinLoad.Hint);
-          break;
-        }
-
-        if (DateTime.UtcNow > deadline)
-        {
-          timedOut = true;
-          break;
-        }
-
-        await Task.Delay(retryDelayMs, cancellationToken);
+        stage = AddinReadinessStage.Installation;
+        failureMessage = $"No installed package matches '{packageScan.PackageId}'.";
+        break;
       }
-    }
 
-    if (addinReachable)
-    {
-      while (DateTime.UtcNow <= deadline)
+      if (string.Equals(license.LicenseLevel?.Trim(), "Free", StringComparison.OrdinalIgnoreCase))
       {
-        if (!licenseDiagnostics.Found)
-        {
-          licenseDiagnostics = ParseLatestUsageLogLicenseInfo(usageLogsRoot);
-          licenseReadiness = EvaluateLicenseReadinessForAddinLoad(licenseDiagnostics);
-        }
-
-        addinLoadState = GetAddinLoadState(packageId, rsaddinPath, usageLogsRoot, errorLogsRoot, trackedStartUtc, licenseDiagnostics);
-        mcpAddinLogEvidence = addinLoadState.McpEvidence;
-        mcpAddinLoad = addinLoadState.McpLoad;
-        rsaddinLoad = addinLoadState.RsaddinLoad;
-        rsaddinId = addinLoadState.RsaddinId;
-
-        var hasMcpAddinFailure = IsDefinitiveAddinLoadFailure(mcpAddinLoad);
-        var hasRsaddinFailure = IsDefinitiveAddinLoadFailure(rsaddinLoad);
-        var needsMcpAddinEvidence = requireAddinLoaded && !mcpAddinLoad.Ok;
-        var needsRsaddinEvidence = !string.IsNullOrWhiteSpace(rsaddinId) && rsaddinLoad.Code == "ADDIN_LOAD_UNKNOWN";
-
-        if (hasMcpAddinFailure || hasRsaddinFailure)
-        {
-          var isLicenseFeatureMissing = rsaddinLoad.Code == "ADDIN_LOAD_LICENSE_FEATURE_MISSING";
-          failingStage = isLicenseFeatureMissing ? VerifyStage.License : VerifyStage.AddinLoad;
-          lastFailureType = isLicenseFeatureMissing ? VerifyFailureType.RobotStudioLicense : VerifyFailureType.RobotStudioAddinLoad;
-          lastFailureMessage = hasMcpAddinFailure
-              ? (mcpAddinLoad.Evidence.Count > 0 ? mcpAddinLoad.Evidence[0] : mcpAddinLoad.Hint)
-              : (rsaddinLoad.Evidence.Count > 0 ? rsaddinLoad.Evidence[0] : rsaddinLoad.Hint);
-          break;
-        }
-
-        if (!needsMcpAddinEvidence && !needsRsaddinEvidence)
-        {
-          break;
-        }
-
-        if (DateTime.UtcNow > deadline)
-        {
-          timedOut = true;
-          break;
-        }
-
-        await Task.Delay(retryDelayMs, cancellationToken);
+        stage = AddinReadinessStage.License;
+        failureMessage = EvaluateLicenseReadinessForAddinLoad(license).reason;
+        break;
       }
-    }
 
-    if (!addinReachable)
-    {
-      timedOut = timedOut || DateTime.UtcNow > deadline;
-    }
-
-    var logDiscovery = BuildLogDiscoveryPayload(packageId, usageLogsRoot, errorLogsRoot, mcpAddinLogEvidence);
-
-    var runtimeReady = addinReachable;
-    if (failingStage == VerifyStage.Passed && requireInstalled && !packagePathsOk)
-    {
-      failingStage = VerifyStage.Runtime;
-      lastFailureType = VerifyFailureType.None;
-      lastFailureMessage = "Required package installation evidence is missing.";
-    }
-
-    if (failingStage == VerifyStage.Passed && IsDefinitiveAddinLoadFailure(mcpAddinLoad))
-    {
-      if (!licenseReadiness.ok)
+      if (IsDefinitiveAddinLoadFailure(load))
       {
-        failingStage = VerifyStage.License;
-        lastFailureType = VerifyFailureType.RobotStudioLicense;
-        lastFailureMessage = licenseReadiness.reason;
+        stage = load.Code == "ADDIN_LOAD_LICENSE_FEATURE_MISSING" ? AddinReadinessStage.License : AddinReadinessStage.AddinLoad;
+        failureMessage = stage == AddinReadinessStage.License
+            ? load.Hint
+            : load.StartupFailureReason ?? (load.Evidence.Count > 0 ? load.Evidence[0] : load.Hint);
+        break;
       }
-      else
+
+      var succeeded = requireAddinLoaded ? load.Code == "ADDIN_LOAD_SUCCEEDED" : load.Ok;
+      consecutiveSuccesses = succeeded ? consecutiveSuccesses + 1 : 0;
+
+      // RobotStudio writes load progress and exceptions to different files, so a crash in the add-in's
+      // entry point can appear just after "AddinLoaded". Only a success that holds for one more read counts.
+      if (consecutiveSuccesses >= 2)
       {
-        failingStage = VerifyStage.AddinLoad;
-        lastFailureType = VerifyFailureType.RobotStudioAddinLoad;
-        lastFailureMessage = mcpAddinLoad.Evidence.Count > 0 ? mcpAddinLoad.Evidence[0] : mcpAddinLoad.Hint;
+        stage = AddinReadinessStage.Passed;
+        failureMessage = null;
+        break;
       }
+
+      if (!_stateStore.TryGetTrackedLiveProcess(out _, out var exitReason))
+      {
+        stage = AddinReadinessStage.Process;
+        failureMessage = $"RobotStudio stopped before the add-in had loaded. {exitReason}";
+        break;
+      }
+
+      if (stopwatch.Elapsed >= timeout)
+      {
+        timedOut = true;
+        stage = AddinReadinessStage.AddinLoad;
+        failureMessage = $"Timed out after {timeoutSeconds} s. {load.Hint}";
+        break;
+      }
+
+      await Task.Delay(retryDelayMs, cancellationToken);
     }
 
-    var mcpAddinLoadOk = !IsDefinitiveAddinLoadFailure(mcpAddinLoad);
-    var rsaddinLoadOk = string.IsNullOrWhiteSpace(rsaddinId) || !IsDefinitiveAddinLoadFailure(rsaddinLoad);
-    var ready = runtimeReady
-        && (!requireInstalled || packagePathsOk)
-        && mcpAddinLoadOk
-        && rsaddinLoadOk
-        && (!requireAddinLoaded || mcpAddinLoad.Ok);
-    var elapsedMs = (int)(DateTime.UtcNow - startedAtUtc).TotalMilliseconds;
+    var licenseReadiness = EvaluateLicenseReadinessForAddinLoad(license);
 
-    var addinPingPayload = runtimeReady
-        ? new { ok = true, pipeName = resolvedPipeName, serverName, serverVersion, error = (string?)null }
-        : new { ok = false, pipeName = resolvedPipeName, serverName, serverVersion, error = lastPingError };
-
-    var runtimeReadinessPayload = new
+    return new
     {
-      pipeName = resolvedPipeName,
-      addinPing = addinPingPayload,
-      mcpAddinLoad = ToAddinLoadPayload(mcpAddinLoad),
-      rsaddinLoad = ToAddinLoadPayload(rsaddinLoad),
-      rsaddinId,
-      ready = runtimeReady,
-      elapsedMs,
-      attempts
-    };
-
-    var preLaunchCleanupPayload = new
-    {
-      staleStateClearedOnStartup = trackedProcess.TryGetProperty("StaleStateClearedOnStartup", out var stale) && stale.GetBoolean(),
-      startupReconciliationMessage = trackedProcess.TryGetProperty("StartupReconciliationMessage", out var msg) ? msg.GetString() : null
-    };
-
-    var stageDiagnostics = new
-    {
-      stage = ToFailureStageCode(ready ? VerifyStage.Passed : failingStage),
-      lastFailureType = ToFailureTypeCode(lastFailureType),
-      lastFailureMessage,
-      lastProbeAtUtc,
-      progress = new
-      {
-        currentStage = ToFailureStageCode(ready ? VerifyStage.Passed : failingStage),
-        nextStage = failingStage switch
-        {
-          VerifyStage.Runtime => "health",
-          VerifyStage.Health => "mcp_initialize",
-          VerifyStage.McpInitialize => "ready",
-          VerifyStage.AddinLoad => "ready",
-          VerifyStage.License => "ready",
-          VerifyStage.Passed => "done",
-          _ => "health"
-        },
-        waitingFor = failingStage switch
-        {
-          VerifyStage.Runtime => "RobotStudio process identity",
-          VerifyStage.Health => "RobotStudio add-in pipe to become reachable",
-          VerifyStage.McpInitialize => "MCP initialize to succeed",
-          VerifyStage.AddinLoad => "a definitive add-in load outcome",
-          VerifyStage.License => "a non-Free RobotStudio license",
-          VerifyStage.Passed => "no further waits",
-          _ => "RobotStudio process identity"
-        },
-        satisfiedConditions = new
-        {
-          processTracked = trackedProcess.ValueKind != JsonValueKind.Null && trackedProcess.ValueKind != JsonValueKind.Undefined,
-          logsScanned = mcpAddinLogEvidence.LoadProgressEntries.Count > 0 || mcpAddinLogEvidence.LoadFailureEntries.Count > 0 || mcpAddinLogEvidence.IgnoredFailureEntries.Count > 0,
-          licenseChecked = true,
-          addinLoadClassified = mcpAddinLoad.Status != "unknown" || rsaddinLoad.Status != "unknown",
-          mcpHealthProbed = addinReachable || lastPingError is not null,
-          mcpInitialized = addinReachable
-        }
-      },
-      mcpAddinLoad = ToAddinLoadPayload(mcpAddinLoad),
+      ready = stage == AddinReadinessStage.Passed,
+      addinId = targetId,
+      rsaddinPath,
+      stage = ToStageCode(stage),
+      failureMessage,
+      timedOut,
+      attempts,
+      elapsedMs = (int)stopwatch.ElapsedMilliseconds,
+      process = new { processId, startTimeUtc = sessionStartUtc },
+      addinLoad = ToAddinLoadPayload(loadState.Load),
       license = new
       {
         ok = licenseReadiness.ok,
         reason = licenseReadiness.reason,
-        found = licenseDiagnostics.Found,
-        licenseLevel = licenseDiagnostics.LicenseLevel,
-        licenses = licenseDiagnostics.Licenses,
-        licenseFeatures = licenseDiagnostics.LicenseFeatures,
-        premiumLicenseType = licenseDiagnostics.PremiumLicenseType
-      }
-    };
-
-    return new
-    {
-      ready,
-      timedOut,
-      attempts,
-      elapsedMs,
-      processStart = processStatus,
-      preLaunchCleanup = preLaunchCleanupPayload,
-      mcpPackagePaths = packagePathsPayload,
-      runtimeReadiness = runtimeReadinessPayload,
-      robotStudioLogs = logDiscovery,
-      stageDiagnostics,
-      effectiveTimeouts = new { timeoutSeconds, retryDelayMs, probeTimeoutMs },
+        found = license.Found,
+        licenseLevel = license.LicenseLevel,
+        licenses = license.Licenses,
+        licenseFeatures = license.LicenseFeatures,
+        premiumLicenseType = license.PremiumLicenseType
+      },
+      package = ToPackagePayload(packageScan),
+      robotStudioLogs = BuildLogDiscoveryPayload(loadState.Evidence, usageLogsRoot, errorLogsRoot),
       requireInstalled,
       requireAddinLoaded,
-      installationRequiredButMissing = requireInstalled && !packagePathsOk
+      effectiveTimeouts = new { timeoutSeconds, retryDelayMs }
     };
   }
 
   internal static PackagePathDiagnostics ScanPackagePaths(string packageId, string? distributionPackagesRoot = null, string? distributionPackagesRoot2 = null)
   {
-    var normalizedPackageId = string.IsNullOrWhiteSpace(packageId) ? "RobotStudioMCP" : packageId.Trim();
+    var normalizedPackageId = packageId.Trim();
 
     var roots = ResolveDistributionPackageRoots(distributionPackagesRoot, distributionPackagesRoot2).ToArray();
 
@@ -731,7 +464,6 @@ public sealed class RobotStudioHealthTools
     return new PackagePathDiagnostics
     {
       Installed = matchedPackages.Count > 0 && evidence.Count > 0,
-      Method = "rspak",
       PackageId = normalizedPackageId,
       SearchedRoots = searchedRoots,
       MatchedPackages = matchedPackages,
@@ -740,7 +472,7 @@ public sealed class RobotStudioHealthTools
     };
   }
 
-  internal static RobotStudioLicenseDiagnostics ParseLatestUsageLogLicenseInfo(string? usageLogsRoot = null)
+  internal static RobotStudioLicenseDiagnostics ParseLatestUsageLogLicenseInfo(string? usageLogsRoot = null, DateTime? notBeforeUtc = null)
   {
     var discovery = DiscoverLogs("usage", usageLogsRoot, maxFiles: 1);
     if (discovery.Errors.Count > 0 && discovery.Files.Count == 0)
@@ -752,7 +484,7 @@ public sealed class RobotStudioHealthTools
       };
     }
 
-    var latest = discovery.Files.Count > 0 ? discovery.Files[0] : null;
+    var latest = FilterLogsForSessionWindow(discovery.Files, notBeforeUtc).FirstOrDefault();
     if (latest is null)
     {
       return new RobotStudioLicenseDiagnostics
@@ -805,7 +537,7 @@ public sealed class RobotStudioHealthTools
       int maxFilesPerKind = 2,
       DateTime? notBeforeUtc = null)
   {
-    var normalizedPackageId = string.IsNullOrWhiteSpace(packageId) ? "RobotStudioMCP" : packageId.Trim();
+    var normalizedPackageId = packageId.Trim();
     var loadProgressEntries = new List<string>();
     var loadFailureEntries = new List<string>();
     var ignoredFailureEntries = new List<string>();
@@ -825,10 +557,7 @@ public sealed class RobotStudioHealthTools
 
       foreach (var line in ReadAllLinesShared(file.Path))
       {
-        if (line.Contains($"AddinAdded|{normalizedPackageId}", StringComparison.OrdinalIgnoreCase)
-            || line.Contains($"AddinLoading|{normalizedPackageId}", StringComparison.OrdinalIgnoreCase)
-            || line.Contains($"AddinLoaded|{normalizedPackageId}", StringComparison.OrdinalIgnoreCase)
-            || line.Contains($"ActivatedPP|{normalizedPackageId}", StringComparison.OrdinalIgnoreCase))
+        if (AddinProgressEvents.Any(name => IsAddinEvent(line, name, normalizedPackageId)))
         {
           loadProgressEntries.Add($"{file.Path}: {line}");
         }
@@ -1059,11 +788,10 @@ public sealed class RobotStudioHealthTools
     return string.IsNullOrWhiteSpace(fileName) ? null : fileName;
   }
 
-  private static object BuildLogDiscoveryPayload(string packageId, string? usageLogsRoot, string? errorLogsRoot, RobotStudioAddinLoadLogEvidence? precomputedEvidence = null)
+  private static object BuildLogDiscoveryPayload(RobotStudioAddinLoadLogEvidence addinLoadEvidence, string? usageLogsRoot, string? errorLogsRoot)
   {
     var usage = DiscoverLogs("usage", usageLogsRoot, maxFiles: 3);
     var error = DiscoverLogs("error", errorLogsRoot, maxFiles: 3);
-    var addinLoadEvidence = precomputedEvidence ?? CollectAddinLoadLogEvidenceFromLatestFiles(packageId, usageLogsRoot, errorLogsRoot, maxFilesPerKind: 2);
 
     return new
     {
@@ -1071,7 +799,7 @@ public sealed class RobotStudioHealthTools
       errorLogs = ToLogDiscoveryPayload(error),
       addinLoadEvidence = new
       {
-        packageId = addinLoadEvidence.PackageId,
+        addinId = addinLoadEvidence.PackageId,
         loadProgressEntries = addinLoadEvidence.LoadProgressEntries,
         loadFailureEntries = addinLoadEvidence.LoadFailureEntries,
         ignoredFailureEntries = addinLoadEvidence.IgnoredFailureEntries
@@ -1104,42 +832,22 @@ public sealed class RobotStudioHealthTools
   }
 
   internal static RobotStudioAddinLoadState GetAddinLoadState(
-      string packageId,
+      string addinId,
       string? rsaddinPath,
       string? usageLogsRoot,
       string? errorLogsRoot,
       DateTime? notBeforeUtc,
       RobotStudioLicenseDiagnostics? licenseDiagnostics = null)
   {
-    var mcpEvidence = CollectAddinLoadLogEvidenceFromLatestFiles(
-        packageId,
+    var evidence = CollectAddinLoadLogEvidenceFromLatestFiles(
+        addinId,
         usageLogsRoot,
         errorLogsRoot,
         maxFilesPerKind: 2,
         notBeforeUtc: notBeforeUtc);
-    var mcpLoad = ClassifyAddinLoad(mcpEvidence);
+    var load = ClassifyAddinLoad(evidence);
 
-    var rsaddinId = GetRsaddinId(rsaddinPath);
-    var requestedEvidence = string.IsNullOrWhiteSpace(rsaddinId)
-        ? null
-        : CollectAddinLoadLogEvidenceFromLatestFiles(
-            rsaddinId,
-            usageLogsRoot,
-            errorLogsRoot,
-            maxFilesPerKind: 2,
-            notBeforeUtc: notBeforeUtc);
-    var requestedLoad = requestedEvidence is null
-        ? new RobotStudioAddinLoadClassification
-        {
-          Code = "ADDIN_NOT_REQUESTED",
-          Status = "not_requested",
-          Ok = true,
-          Evidence = Array.Empty<string>(),
-          Hint = "No rsaddin path was provided."
-        }
-        : ClassifyAddinLoad(requestedEvidence);
-
-    if (requestedEvidence is not null && !string.IsNullOrWhiteSpace(rsaddinPath))
+    if (!string.IsNullOrWhiteSpace(rsaddinPath))
     {
       var (_, manifestFeature) = ParseRsaddinManifest(rsaddinPath);
 
@@ -1152,14 +860,14 @@ public sealed class RobotStudioHealthTools
             .Split(LicenseFeatureSeparators, StringSplitOptions.RemoveEmptyEntries);
         var hasFeature = availableFeatures.Any(f => string.Equals(f.Trim(), manifestFeature, StringComparison.OrdinalIgnoreCase));
 
-        if (!hasFeature && requestedLoad.Status is not "loaded" and not "activated")
+        if (!hasFeature && load.Status is not "loaded" and not "activated")
         {
-          requestedLoad = new RobotStudioAddinLoadClassification
+          load = new RobotStudioAddinLoadClassification
           {
             Code = "ADDIN_LOAD_LICENSE_FEATURE_MISSING",
             Status = "license_feature_missing",
             Ok = false,
-            Evidence = requestedLoad.Evidence.Count > 0 ? requestedLoad.Evidence : new[] { $"Required license feature: {manifestFeature}" },
+            Evidence = load.Evidence.Count > 0 ? load.Evidence : new[] { $"Required license feature: {manifestFeature}" },
             Hint = $"Add-in requires license feature '{manifestFeature}', which was not found in RobotStudio license features ({licenseDiagnostics.LicenseFeatures ?? "none"}). RobotStudio silently skips loading add-ins with unfulfilled license features."
           };
         }
@@ -1168,17 +876,15 @@ public sealed class RobotStudioHealthTools
 
     return new RobotStudioAddinLoadState
     {
-      McpEvidence = mcpEvidence,
-      McpLoad = mcpLoad,
-      RsaddinLoad = requestedLoad,
-      RsaddinId = rsaddinId
+      Evidence = evidence,
+      Load = load
     };
   }
 
   internal static RobotStudioAddinLoadClassification ClassifyAddinLoad(RobotStudioAddinLoadLogEvidence addinLoadEvidence)
   {
-    var activatedSignal = addinLoadEvidence.LoadProgressEntries.FirstOrDefault(line => line.Contains($"ActivatedPP|{addinLoadEvidence.PackageId}", StringComparison.OrdinalIgnoreCase));
-    var loadedSignal = addinLoadEvidence.LoadProgressEntries.FirstOrDefault(line => line.Contains($"AddinLoaded|{addinLoadEvidence.PackageId}", StringComparison.OrdinalIgnoreCase));
+    var activatedSignal = addinLoadEvidence.LoadProgressEntries.FirstOrDefault(line => IsAddinEvent(line, "ActivatedPP", addinLoadEvidence.PackageId));
+    var loadedSignal = addinLoadEvidence.LoadProgressEntries.FirstOrDefault(line => IsAddinEvent(line, "AddinLoaded", addinLoadEvidence.PackageId));
     var firstFailureEvidence = addinLoadEvidence.FirstFailureEvidence
         ?? (addinLoadEvidence.LoadFailureEntries.Count > 0 ? addinLoadEvidence.LoadFailureEntries[0] : null);
     var hasEntrypointFailure = !string.IsNullOrWhiteSpace(firstFailureEvidence);
@@ -1215,7 +921,7 @@ public sealed class RobotStudioHealthTools
         Ok = false,
         Evidence = failureEvidence,
         Hint = hasTargetFailure
-            ? "RobotStudio ErrorLogs contain target add-in load failure entries. Use MCP tool 'robotstudio_watchdog_read_robot_studio_log_tail' for details."
+            ? "RobotStudio ErrorLogs contain target add-in load failure entries. Use 'logs tail --path <file>' for details."
             : "RobotStudio logs contain an add-in startup exception before AddinLoaded was observed.",
         FirstAddinEntrypointException = addinLoadEvidence.FirstFailureLine,
         StartupFailureReason = StripLogEvidencePrefix(startupFailureEvidence),
@@ -1247,7 +953,7 @@ public sealed class RobotStudioHealthTools
       };
     }
 
-    var loadingSignal = addinLoadEvidence.LoadProgressEntries.FirstOrDefault(line => line.Contains($"AddinLoading|{addinLoadEvidence.PackageId}", StringComparison.OrdinalIgnoreCase));
+    var loadingSignal = addinLoadEvidence.LoadProgressEntries.FirstOrDefault(line => IsAddinEvent(line, "AddinLoading", addinLoadEvidence.PackageId));
     if (!string.IsNullOrWhiteSpace(loadingSignal))
     {
       return new RobotStudioAddinLoadClassification
@@ -1260,7 +966,7 @@ public sealed class RobotStudioHealthTools
       };
     }
 
-    var addedSignal = addinLoadEvidence.LoadProgressEntries.FirstOrDefault(line => line.Contains($"AddinAdded|{addinLoadEvidence.PackageId}", StringComparison.OrdinalIgnoreCase));
+    var addedSignal = addinLoadEvidence.LoadProgressEntries.FirstOrDefault(line => IsAddinEvent(line, "AddinAdded", addinLoadEvidence.PackageId));
     if (!string.IsNullOrWhiteSpace(addedSignal))
     {
       if (IsPowerPacAddedEntry(addedSignal))
@@ -1441,6 +1147,25 @@ public sealed class RobotStudioHealthTools
         && line.TrimEnd().EndsWith("|Silent", StringComparison.OrdinalIgnoreCase);
   }
 
+  /// <summary>
+  /// True if the log line is "...|eventName|addinId" (optionally followed by more fields). The id must match
+  /// the whole field, so that "MyAddin" is not reported as loaded because "MyAddin.Tools" was.
+  /// </summary>
+  private static bool IsAddinEvent(string line, string eventName, string addinId)
+  {
+    var fields = line.Split('|');
+    for (var i = 1; i < fields.Length - 1; i++)
+    {
+      if (string.Equals(fields[i], eventName, StringComparison.OrdinalIgnoreCase)
+          && string.Equals(fields[i + 1].Trim(), addinId, StringComparison.OrdinalIgnoreCase))
+      {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   private static bool IsPowerPacAddedEntry(string addedEvidence)
   {
     var rawLine = StripLogEvidencePrefix(addedEvidence) ?? addedEvidence;
@@ -1519,25 +1244,13 @@ public sealed class RobotStudioHealthTools
     return (true, "License info indicates a non-Free license level.");
   }
 
-  private static string ToFailureStageCode(VerifyStage stage) => stage switch
+  private static string ToStageCode(AddinReadinessStage stage) => stage switch
   {
-    VerifyStage.Passed => "passed",
-    VerifyStage.Runtime => "runtime",
-    VerifyStage.Health => "health",
-    VerifyStage.McpInitialize => "mcp_initialize",
-    VerifyStage.AddinLoad => "addin_load",
-    VerifyStage.License => "license",
-    _ => "runtime"
-  };
-
-  private static string ToFailureTypeCode(VerifyFailureType failureType) => failureType switch
-  {
-    VerifyFailureType.None => "none",
-    VerifyFailureType.HealthProbe => "health_probe",
-    VerifyFailureType.McpInitialize => "mcp_initialize",
-    VerifyFailureType.RobotStudioLicense => "robotstudio_license",
-    VerifyFailureType.RobotStudioAddinLoad => "robotstudio_addin_load",
-    _ => "none"
+    AddinReadinessStage.Passed => "passed",
+    AddinReadinessStage.Installation => "installation",
+    AddinReadinessStage.Process => "process",
+    AddinReadinessStage.License => "license",
+    _ => "addin_load"
   };
 
   internal static IEnumerable<string> ResolveDistributionPackageRoots(string? distributionPackagesRoot, string? distributionPackagesRoot2)
@@ -1564,18 +1277,7 @@ public sealed class RobotStudioHealthTools
     .Distinct(StringComparer.OrdinalIgnoreCase);
   }
 
-  private static object ToInstallationPayload(PackagePathDiagnostics diagnostics) => new
-  {
-    installed = diagnostics.Installed,
-    method = diagnostics.Method,
-    packageId = diagnostics.PackageId,
-    searchedRoots = diagnostics.SearchedRoots,
-    matchedPackages = diagnostics.MatchedPackages,
-    evidence = diagnostics.Evidence,
-    errors = diagnostics.Errors
-  };
-
-  private static object ToPackagePathsPayload(PackagePathDiagnostics diagnostics) => new
+  private static object ToPackagePayload(PackagePathDiagnostics diagnostics) => new
   {
     installed = diagnostics.Installed,
     packageId = diagnostics.PackageId,
@@ -1597,113 +1299,4 @@ public sealed class RobotStudioHealthTools
     }).ToArray(),
     errors = discovery.Errors
   };
-
-  // The add-in exposes its tools over a plain named pipe, not a real MCP endpoint (see AddinPipeServer);
-  // this watchdog process is the only one that speaks real MCP to external clients. These two helpers
-  // are the internal client side of that same-build, same-version protocol: list_tools doubles as the
-  // "is the add-in up and responsive" probe (no separate initialize handshake -- there's no version
-  // negotiation to do between two halves of the same release), and call_tool forwards a single add-in
-  // tool invocation and relays its result back untouched.
-  private static async Task<NamedPipeClientStream> ConnectAddinPipeAsync(string pipeName, int probeTimeoutMs, CancellationToken cancellationToken)
-  {
-    var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
-    using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-    connectCts.CancelAfter(probeTimeoutMs);
-
-    try
-    {
-      await pipe.ConnectAsync(connectCts.Token).ConfigureAwait(false);
-      return pipe;
-    }
-    catch
-    {
-      pipe.Dispose();
-      throw;
-    }
-  }
-
-  private static async Task<string?> SendAddinPipeRequestAsync(string pipeName, object request, int probeTimeoutMs, CancellationToken cancellationToken)
-  {
-    await using var pipe = await ConnectAddinPipeAsync(pipeName, probeTimeoutMs, cancellationToken).ConfigureAwait(false);
-
-    var writer = new StreamWriter(pipe, Encoding.UTF8, 4096, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
-    await writer.WriteLineAsync(JsonSerializer.Serialize(request)).ConfigureAwait(false);
-
-    using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-    readCts.CancelAfter(probeTimeoutMs);
-    using var reader = new StreamReader(pipe, Encoding.UTF8, false, 4096, leaveOpen: true);
-    return await reader.ReadLineAsync(readCts.Token).ConfigureAwait(false);
-  }
-
-  private static async Task<(bool ok, int? toolCount, string? serverName, string? serverVersion, string? error)> PingAddinPipe(
-      string pipeName, int probeTimeoutMs, CancellationToken cancellationToken = default)
-  {
-    try
-    {
-      var line = await SendAddinPipeRequestAsync(pipeName, new { id = 1, method = "list_tools" }, probeTimeoutMs, cancellationToken).ConfigureAwait(false);
-      if (string.IsNullOrWhiteSpace(line))
-      {
-        return (false, null, null, null, "Pipe closed without a response.");
-      }
-
-      using var document = JsonDocument.Parse(line);
-      var root = document.RootElement;
-      if (root.TryGetProperty("error", out var errorElement))
-      {
-        var message = errorElement.TryGetProperty("message", out var msgElement) ? msgElement.GetString() : "Unknown error.";
-        return (false, null, null, null, message);
-      }
-
-      if (!root.TryGetProperty("result", out var result))
-      {
-        return (false, null, null, null, "Response missing result.");
-      }
-
-      var toolCount = result.TryGetProperty("tools", out var tools) && tools.ValueKind == JsonValueKind.Array ? tools.GetArrayLength() : (int?)null;
-      var serverName = result.TryGetProperty("serverName", out var sn) ? sn.GetString() : null;
-      var serverVersion = result.TryGetProperty("serverVersion", out var sv) ? sv.GetString() : null;
-      return (true, toolCount, serverName, serverVersion, null);
-    }
-    catch (Exception ex)
-    {
-      return (false, null, null, null, ex.Message);
-    }
-  }
-
-  private static async Task<object> CallAddinTool(string pipeName, string toolName, int probeTimeoutMs, CancellationToken cancellationToken = default)
-  {
-    try
-    {
-      var request = new { id = 1, method = "call_tool", @params = new { name = toolName, arguments = new Dictionary<string, object>() } };
-      var line = await SendAddinPipeRequestAsync(pipeName, request, probeTimeoutMs, cancellationToken).ConfigureAwait(false);
-      if (string.IsNullOrWhiteSpace(line))
-      {
-        return new { ok = false, error = "Pipe closed without a response." };
-      }
-
-      using var document = JsonDocument.Parse(line);
-      var root = document.RootElement;
-      if (root.TryGetProperty("error", out var errorElement))
-      {
-        var message = errorElement.TryGetProperty("message", out var msgElement) ? msgElement.GetString() : "Unknown error.";
-        return new { ok = false, error = message };
-      }
-
-      if (!root.TryGetProperty("result", out var result))
-      {
-        return new { ok = false, error = "Response missing result." };
-      }
-
-      var isError = result.TryGetProperty("isError", out var isErrorElement) && isErrorElement.ValueKind == JsonValueKind.True;
-      var structuredContent = result.TryGetProperty("structuredContent", out var scElement) && scElement.ValueKind == JsonValueKind.Object
-          ? JsonSerializer.Deserialize<Dictionary<string, object>>(scElement.GetRawText())
-          : null;
-
-      return new { ok = !isError, structuredContent };
-    }
-    catch (Exception ex)
-    {
-      return new { ok = false, error = ex.Message, exceptionType = ex.GetType().Name };
-    }
-  }
 }

@@ -1,7 +1,4 @@
-using System.ComponentModel;
 using System.Diagnostics;
-using ModelContextProtocol;
-using ModelContextProtocol.Server;
 
 namespace RobotStudioMCP.Watchdog;
 
@@ -76,7 +73,6 @@ internal sealed class RobotStudioProcessKiller : IRobotStudioProcessKiller
   }
 }
 
-[McpServerToolType]
 public sealed class RobotStudioLifecycleTools
 {
   private readonly IRobotStudioProcessStateStore _stateStore;
@@ -100,23 +96,14 @@ public sealed class RobotStudioLifecycleTools
     _processKiller = processKiller;
   }
 
-  [McpServerTool(Destructive = true, Title = "Start RobotStudio"), Description("Start RobotStudio and track the exact started PID. Optional additional `.rsaddin` and launch arguments only apply when starting a new process.")]
   public async Task<object> StartRobotStudioProcess(
-      [Description("Full path to RobotStudio.exe. If omitted, defaults to Program Files (x86) path, then PATH lookup.")]
-        string? robotStudioExePath = null,
-      [Description("Optional absolute full path to an additional `.rsaddin` file to load via /addin alongside the installed MCP add-in. Its assembly must sit in the same folder (e.g. the build output dir, not the project source tree).")]
-        string? rsaddinPath = null,
-      [Description("Optional absolute full path to a RobotStudio station/project file to open during launch.")]
-        string? stationPath = null,
-      [Description("Optional process-scoped environment variables applied only to the launched RobotStudio process.")]
-        Dictionary<string, string>? environment = null,
-      [Description("If true, kill all RobotStudio processes before launch.")]
-        bool killAllRobotStudio = false,
-      [Description("If true, kill all RobVC processes before launch.")]
-        bool killAllRobVC = false,
-      [Description("Maximum seconds to wait for startup confirmation.")]
-        int timeoutSeconds = 30,
-      IProgress<ProgressNotificationValue>? progress = null,
+      string? robotStudioExePath = null,
+      string? rsaddinPath = null,
+      string? stationPath = null,
+      Dictionary<string, string>? environment = null,
+      bool killAllRobotStudio = false,
+      bool killAllRobVC = false,
+      int timeoutSeconds = 30,
       CancellationToken cancellationToken = default)
   {
     timeoutSeconds = Math.Clamp(timeoutSeconds, 1, 180);
@@ -332,14 +319,6 @@ public sealed class RobotStudioLifecycleTools
         };
       }
 
-      var elapsedFraction = (float)((DateTime.UtcNow - requestTimeUtc).TotalSeconds / timeoutSeconds);
-      progress?.Report(new ProgressNotificationValue
-      {
-        Progress = Math.Clamp(elapsedFraction, 0f, 1f),
-        Total = 1f,
-        Message = "Waiting for RobotStudio startup confirmation."
-      });
-
       await Task.Delay(250, cancellationToken);
       if (pid is null)
       {
@@ -362,10 +341,9 @@ public sealed class RobotStudioLifecycleTools
     };
   }
 
-  [McpServerTool(Destructive = true, Title = "Stop RobotStudio"), Description("Stop the RobotStudio process previously started/tracked by this MCP server.")]
   public async Task<object> StopStartedRobotStudioProcess(
-      [Description("Seconds to wait for graceful shutdown before force kill.")] int gracefulTimeoutSeconds = 10,
-      [Description("If true, skip graceful close and force-kill immediately to avoid save dialogs.")] bool forceKillOnly = false,
+      int gracefulTimeoutSeconds = 10,
+      bool forceKillOnly = false,
       CancellationToken cancellationToken = default)
   {
     gracefulTimeoutSeconds = Math.Clamp(gracefulTimeoutSeconds, 1, 120);

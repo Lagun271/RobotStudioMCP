@@ -1,10 +1,7 @@
-using System.ComponentModel;
 using System.IO.Compression;
-using ModelContextProtocol.Server;
 
 namespace RobotStudioMCP.Watchdog;
 
-[McpServerToolType]
 public sealed class RobotStudioPackageTools
 {
 
@@ -33,12 +30,11 @@ public sealed class RobotStudioPackageTools
         ?? string.Empty;
   }
 
-  [McpServerTool(Destructive = true, Title = "Install RobotStudio .rspak package"), Description("Install a RobotStudio .rspak by extracting it into the RobotStudio distribution package root.")]
   public static object InstallRspakPackage(
-      [Description("Full path to .rspak package file.")] string rspakPath,
-      [Description("Optional override for RobotStudio distribution package root. Default: %LOCALAPPDATA%\\ABB\\DistributionPackages2")] string? distributionPackagesRoot = null,
-      [Description("If true, overwrite (delete and re-extract) an existing package directory with the same RootDir. Defaults to false so a stray call can't silently discard an existing install.")] bool overwriteExisting = false,
-      [Description("If true, only report intended actions without writing changes.")] bool dryRun = false)
+      string rspakPath,
+      string? distributionPackagesRoot = null,
+      bool overwriteExisting = false,
+      bool dryRun = false)
   {
     var resolvedRspakPath = (rspakPath ?? string.Empty).Trim();
     if (string.IsNullOrWhiteSpace(resolvedRspakPath))
@@ -46,7 +42,7 @@ public sealed class RobotStudioPackageTools
       return new
       {
         installed = false,
-        error = "The 'rspakPath' argument is required."
+        error = "The .rspak path is required."
       };
     }
 
@@ -59,7 +55,7 @@ public sealed class RobotStudioPackageTools
       return new
       {
         installed = false,
-        error = "No default distribution package root is available. Provide distributionPackagesRoot explicitly."
+        error = "No default distribution package root is available. Pass --distribution-packages-root."
       };
     }
 
@@ -105,7 +101,7 @@ public sealed class RobotStudioPackageTools
         {
           installed = false,
           alreadyExists = true,
-          error = "Package directory already exists and overwriteExisting=false.",
+          error = "Package directory already exists; pass --overwrite to replace it.",
           packageRootDirName,
           targetPackageDir,
           rspakPath = resolvedRspakPath
@@ -160,12 +156,11 @@ public sealed class RobotStudioPackageTools
     }
   }
 
-  [McpServerTool(ReadOnly = true), Description("List RobotStudio package directories across default user-local distribution package roots (or optional overrides).")]
   public static object RspakList(
-      [Description("Package ID/prefix to match (for example RobotStudioMCP). Ignored if packageDirectoryName is provided.")] string packageId = "RobotStudioMCP",
-      [Description("Optional exact package directory name to list.")] string? packageDirectoryName = null,
-      [Description("Optional override for primary RobotStudio distribution package root.")] string? distributionPackagesRoot = null,
-      [Description("Optional override for secondary RobotStudio distribution package root.")] string? distributionPackagesRoot2 = null)
+      string? packageId = null,
+      string? packageDirectoryName = null,
+      string? distributionPackagesRoot = null,
+      string? distributionPackagesRoot2 = null)
   {
     var roots = ResolveDistributionPackageRoots(distributionPackagesRoot, distributionPackagesRoot2).ToArray();
 
@@ -177,7 +172,7 @@ public sealed class RobotStudioPackageTools
       return new
       {
         listed = false,
-        error = "Either packageDirectoryName or packageId must be provided."
+        error = "Pass --package-id or --package-directory-name."
       };
     }
 
@@ -256,13 +251,12 @@ public sealed class RobotStudioPackageTools
     }
   }
 
-  [McpServerTool(Destructive = true, Title = "Uninstall RobotStudio package"), Description("Uninstall a RobotStudio package directory from the distribution package root.")]
   public static object RspakUninstall(
-      [Description("Package ID/prefix to match (for example RobotStudioMCP). Ignored if packageDirectoryName is provided.")] string packageId = "RobotStudioMCP",
-      [Description("Optional exact package directory name (for example RobotStudioMCP-0.1.1) to remove.")] string? packageDirectoryName = null,
-      [Description("Optional override for RobotStudio distribution package root. Default: %LOCALAPPDATA%\\ABB\\DistributionPackages2")] string? distributionPackagesRoot = null,
-      [Description("If true, remove all matching package directories. If false and multiple matches exist, returns ambiguity error.")] bool removeAllMatches = false,
-      [Description("If true, only report intended removals without writing changes.")] bool dryRun = false)
+      string? packageId = null,
+      string? packageDirectoryName = null,
+      string? distributionPackagesRoot = null,
+      bool removeAllMatches = false,
+      bool dryRun = false)
   {
     var root = string.IsNullOrWhiteSpace(distributionPackagesRoot)
         ? GetDefaultDistributionPackagesRoot()
@@ -273,7 +267,7 @@ public sealed class RobotStudioPackageTools
       return new
       {
         uninstalled = false,
-        error = "No default distribution package root is available. Provide distributionPackagesRoot explicitly."
+        error = "No default distribution package root is available. Pass --distribution-packages-root."
       };
     }
 
@@ -296,7 +290,7 @@ public sealed class RobotStudioPackageTools
       return new
       {
         uninstalled = false,
-        error = "Either packageDirectoryName or packageId must be provided."
+        error = "Pass --package-id or --package-directory-name."
       };
     }
 
@@ -345,7 +339,7 @@ public sealed class RobotStudioPackageTools
       {
         uninstalled = false,
         ambiguous = true,
-        error = "Multiple matching packages found. Provide packageDirectoryName or set removeAllMatches=true.",
+        error = "Multiple matching packages found. Pass --package-directory-name or --all-matches.",
         matches = candidates,
         distributionPackagesRoot = root,
         packageId = normalizedPrefix
