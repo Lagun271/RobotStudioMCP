@@ -98,8 +98,8 @@ internal static class CommandLine
           return;
         }
 
-        var what = !stopped.WasRunning ? "was already closed" : stopped.Killed ? "ended without saving" : "closed";
-        output.WriteLine($"{stopped.Id} {what}. Log: {stopped.SavedLogPath ?? "not saved"}");
+        var what = !stopped.WasRunning ? "was already closed" : stopped.Killed ? "was forced to close, unsaved station changes are lost" : "closed";
+        output.WriteLine($"{stopped.Id} {what}. {(stopped.SavedLogPath is null ? "No log was saved." : $"Log saved: {stopped.SavedLogPath}")}");
       }));
       return command;
     }

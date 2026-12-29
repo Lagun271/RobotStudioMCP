@@ -231,7 +231,7 @@ public sealed class InstanceManagerTests
     StringAssert.StartsWith(output.ToString(), "rs-1  pid ");
     StringAssert.Contains(output.ToString(), "\"state\": \"running\"");
     StringAssert.Contains(output.ToString(), "log of ");
-    StringAssert.Contains(output.ToString(), "rs-1 closed. Log: ");
+    StringAssert.Contains(output.ToString(), "rs-1 closed. Log saved: ");
     StringAssert.Contains(error.ToString(), "rs-7");
   }
 }
