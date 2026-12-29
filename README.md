@@ -55,6 +55,28 @@ The JSON response's `runtimeReadiness` carries both load states independently: `
 
 **Note:** `--rsaddin-path` must point at an `.rsaddin` file with its assembly in the same folder — RobotStudio resolves `<Assembly><FileName>` relative to the manifest's own directory, not the project source tree. For an SDK-style project, that's the `dotnet build` output folder, not the one next to the `.csproj`.
 
+## Running several RobotStudio at once: `rsctl`
+
+`rsctl` is a small separate CLI, without MCP. It starts RobotStudio and keeps track of which process, log and owner belong together, so that several Claude Code chats (or people) can each use their own RobotStudio on the same computer.
+
+```powershell
+dotnet build .\src\RsCtl\RsCtl.csproj -c Release   # output: src\RsCtl\bin\Release\net10.0\rsctl.exe
+
+rsctl start --station "C:\cells\my.rsstn" --addin "C:\my-addin\bin\Debug\net10.0-windows\My.rsaddin"
+rsctl list
+rsctl log rs-1 --tail 50
+rsctl stop rs-1
+```
+
+- `start` always starts a new RobotStudio and prints its id. Both options can be left out.
+- `list` shows every running RobotStudio, also those `rsctl` did not start. `abandoned` means that the Claude process that started it is gone. `--all` adds closed ones.
+- `log` prints the log of that instance, also after RobotStudio has moved it or closed. `--path` prints only where it is.
+- `stop` closes that instance and saves its log. It refuses to close one that someone else started, unless `--force`, and leaves it running if it does not close in time, for example because of a save dialog, unless `--kill`.
+
+All commands take `--json`. The owner is Claude Code's session id (`CLAUDE_CODE_SESSION_ID`), or `RSCTL_OWNER` if set. Instances and saved logs are kept in `%LOCALAPPDATA%\rsctl`, closed ones for 14 days.
+
+`rsctl` does not judge whether an add-in loaded; look for `AddinLoaded` in the log. Chats that open the same station need separate copies of it, including its virtual controllers: a copied station can still point to the controllers of the original.
+
 ## Learn more
 
 - [`docs/architecture.md`](docs/architecture.md) — component map, transport choices, plugin model, readiness handshake.
