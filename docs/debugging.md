@@ -6,7 +6,7 @@ You need a Debug build with its `.pdb` file, and a debugger that can attach to a
 
 ## Steps
 
-Have the source file and the text of the line ready before you start, and send steps 2 to 4 right after each other: the add-in loads within seconds.
+Have the source file and the text of the line ready before you start, and send steps 2 to 4 right after each other: the add-in can load within ten seconds.
 
 1. Start RobotStudio with the add-in. The first line has the pid and comes at once; the command then goes on until it has found the log.
 
@@ -42,15 +42,20 @@ Have the source file and the text of the line ready before you start, and send s
 
 2. Attach: `debug_attach` with the pid. RobotStudio keeps running.
 3. Set the breakpoint: `set_breakpoint` with `file` and `content`, the text of the line. It is reported as unverified until the add-in loads, and even after it has stopped there. It still works.
-4. Wait for it: `wait_for_any_stop` with `timeoutMs`, for example 50000.
+4. Wait for it: `wait_for_any_stop` with `timeoutMs`, for example 120000. Loading can take a while when the computer is short on memory.
 5. Look around with `get_callstack`, `get_scopes` and `get_variables`, then let RobotStudio go on with `continue`.
 6. End with `debug_stop`. **This closes RobotStudio**, so save the station first. `rsctl log rs-1` still works afterwards.
 
 ## Good to know
 
-- To stop in startup code, attach before the add-in loads. In our runs add-ins loaded roughly 9 to 21 seconds after start. Code that runs later, such as button clicks, can be debugged by attaching at any time.
+- To stop in startup code, attach before the add-in loads. In our runs add-ins began to load roughly 9 to 40 seconds after start. Code that runs later, such as button clicks, can be debugged by attaching at any time.
 - To debug again, start a new RobotStudio. We found no way to detach with ClrVoyant 0.2.0 and leave RobotStudio running.
 
 ## What has been tried
 
-With RobotStudio 2026.4 and ClrVoyant 0.2.0, attaching right after `rsctl start` stopped on the first line of `AddinMain` in one small add-in, in the one run made. The pid came after 0.3 seconds, the breakpoint was set 4.4 seconds after RobotStudio started, and it was hit after 10.6 seconds. Larger add-ins have not been tried.
+With RobotStudio 2026.4 and ClrVoyant 0.2.0, attaching right after `rsctl start` stopped on the first line of `AddinMain` in both add-ins tried, one run each and without a station open:
+
+| Add-in | Breakpoint set | Breakpoint hit |
+|---|---|---|
+| Small test add-in | 4.4 s after start | 10.6 s |
+| Real add-in, 10 assemblies, computer short on memory | 7.1 s after start | 39.3 s |
