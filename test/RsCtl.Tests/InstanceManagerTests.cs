@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace RsCtl.Tests;
@@ -96,6 +97,72 @@ public sealed class InstanceManagerTests
     Assert.IsNull(early!.LogPath);
     Assert.AreEqual(started.Pid, early.Pid);
     StringAssert.EndsWith(started.LogPath, $"RobotStudio-{started.Pid}.rslog");
+  }
+
+  [TestMethod]
+  public async Task Start_WithoutLoadAddins_LeavesTheSwitchOut()
+  {
+    var addin = Path.Combine(_root, "my.rsaddin");
+    File.WriteAllText(addin, "");
+
+    await _chatA.StartAsync(null, addin, null, Long, loadAddins: false);
+    await _chatA.StartAsync(null, null, null, Long, loadAddins: false);
+
+    CollectionAssert.AreEqual(new[] { $"/addin:\"{addin}\"", "" }, _system.StartedWith);
+  }
+
+  [TestMethod]
+  public async Task Stop_SaveTo_PutsTheWholeLogInThatFolder()
+  {
+    var started = await Start(_chatA);
+    var folder = Path.Combine(_root, "reports", "new");
+
+    var stopped = await _chatA.StopAsync("rs-1", kill: false, force: false, Long, saveTo: folder);
+
+    Assert.AreEqual(Path.Combine(folder, $"RobotStudio-{started.Pid}.rslog"), stopped.SavedLogPath);
+    CollectionAssert.Contains(File.ReadAllLines(stopped.SavedLogPath!), $"log of {started.Pid}");
+    var again = await _chatA.StopAsync("rs-1", kill: false, force: false, Long, saveTo: Path.Combine(_root, "later"));
+    Assert.IsTrue(File.Exists(again.SavedLogPath));
+  }
+
+  [TestMethod]
+  public async Task Stop_SaveToIsNotAFolder_ClosesNothing()
+  {
+    await Start(_chatA);
+    var file = Path.Combine(_root, "file");
+    File.WriteAllText(file, "");
+
+    await Assert.ThrowsExceptionAsync<IOException>(() => _chatA.StopAsync("rs-1", kill: true, force: false, Long, saveTo: file));
+
+    Assert.AreEqual(1, _system.RunningRobotStudios().Count);
+  }
+
+  [TestMethod]
+  public async Task Log_SaveToTheFolderItIsIn_LeavesItIntact()
+  {
+    var started = await Start(_chatA);
+
+    var saved = _chatA.SaveLog("rs-1", _paths.UsageLogs);
+
+    CollectionAssert.Contains(File.ReadAllLines(saved), $"log of {started.Pid}");
+  }
+
+  [TestMethod]
+  public async Task CommandLine_StartJson_WritesThePidOnItsOwnLineFirst()
+  {
+    var output = new StringWriter();
+
+    await CommandLine.Build(_chatA, output, output).Parse(["start", "--json"]).InvokeAsync();
+
+    var lines = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+        .Select(l => JsonNode.Parse(l)!).ToArray();
+    Assert.AreEqual(2, lines.Length, output.ToString());
+    Console.WriteLine(output);
+    Assert.AreEqual("started", (string?)lines[0]["event"]);
+    Assert.AreEqual("log", (string?)lines[1]["event"]);
+    Assert.AreEqual(100, (int)lines[0]["pid"]!);
+    Assert.AreEqual("rs-1", (string?)lines[1]["id"]);
+    StringAssert.EndsWith((string?)lines[1]["logPath"], "RobotStudio-100.rslog");
   }
 
   [TestMethod]

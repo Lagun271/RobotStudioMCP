@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace RsCtl;
@@ -12,6 +13,8 @@ internal static class CommandLine
     WriteIndented = true,
     Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
   };
+
+  private static readonly JsonSerializerOptions JsonLine = new(Json) { WriteIndented = false };
 
   public static RootCommand Build(InstanceManager manager, TextWriter output, TextWriter error)
   {
@@ -27,18 +30,24 @@ internal static class CommandLine
     {
       var station = new Option<string?>("--station") { Description = "Station or project file to open." };
       var addin = new Option<string?>("--addin") { Description = "Extra .rsaddin file to load, in the same folder as its built assembly." };
+      var noLoadAddins = new Option<bool>("--no-load-addins") { Description = "Start RobotStudio without its /LoadAddins switch." };
       var exe = new Option<string?>("--exe") { Description = "RobotStudio.exe to start. Default: the newest installed version." };
       var timeout = Seconds("--timeout", "Seconds to wait for RobotStudio to create its log.", 60);
-      var command = new Command("start", "Start a new RobotStudio. Prints its id and pid at once, then its log when found.") { station, addin, exe, timeout };
+      var command = new Command("start", "Start a new RobotStudio. Prints its id and pid at once, then its log when found.") { station, addin, noLoadAddins, exe, timeout };
       command.SetAction((parsed, cancellationToken) => Run(async () =>
       {
         var asJson = parsed.GetValue(json);
         var started = await manager.StartAsync(
             parsed.GetValue(station), parsed.GetValue(addin), parsed.GetValue(exe),
             TimeSpan.FromSeconds(parsed.GetValue(timeout)),
-            onStarted: i => { if (!asJson) output.WriteLine($"{i.Id}  pid {i.Pid}"); },
+            onStarted: i =>
+            {
+              if (asJson) WriteEvent("started", i);
+              else output.WriteLine($"{i.Id}  pid {i.Pid}");
+            },
+            loadAddins: !parsed.GetValue(noLoadAddins),
             cancellationToken);
-        if (asJson) WriteJson(started);
+        if (asJson) WriteEvent("log", started);
         else output.WriteLine($"log {started.LogPath ?? "not found yet"}");
       }));
       return command;
@@ -63,11 +72,15 @@ internal static class CommandLine
       var id = Id();
       var tail = new Option<int?>("--tail") { Description = "Only the last N lines." };
       var pathOnly = new Option<bool>("--path") { Description = "Print where the log is instead of its contents." };
-      var command = new Command("log", "Print the log of one instance.") { id, tail, pathOnly };
+      var saveTo = SaveTo();
+      var command = new Command("log", "Print the log of one instance, or save it.") { id, tail, pathOnly, saveTo };
       command.SetAction((parsed, _) => Run(() =>
       {
-        var path = manager.FindLog(parsed.GetRequiredValue(id));
-        if (parsed.GetValue(pathOnly))
+        var folder = parsed.GetValue(saveTo);
+        var path = folder is null
+            ? manager.FindLog(parsed.GetRequiredValue(id))
+            : manager.SaveLog(parsed.GetRequiredValue(id), folder);
+        if (parsed.GetValue(pathOnly) || folder is not null)
         {
           if (parsed.GetValue(json)) WriteJson(new { path });
           else output.WriteLine(path);
@@ -89,12 +102,13 @@ internal static class CommandLine
       var kill = new Option<bool>("--kill") { Description = "End it without saving if it does not close by itself in time." };
       var force = new Option<bool>("--force") { Description = "Allow closing an instance that someone else started." };
       var timeout = Seconds("--timeout", "Seconds to wait for it to close.", 30);
-      var command = new Command("stop", "Close one instance that you started and save its log.") { id, kill, force, timeout };
+      var saveTo = SaveTo();
+      var command = new Command("stop", "Close one instance that you started and save its log.") { id, kill, force, timeout, saveTo };
       command.SetAction((parsed, cancellationToken) => Run(async () =>
       {
         var stopped = await manager.StopAsync(
             parsed.GetRequiredValue(id), parsed.GetValue(kill), parsed.GetValue(force),
-            TimeSpan.FromSeconds(parsed.GetValue(timeout)), cancellationToken);
+            TimeSpan.FromSeconds(parsed.GetValue(timeout)), parsed.GetValue(saveTo), cancellationToken);
         if (parsed.GetValue(json))
         {
           WriteJson(stopped);
@@ -108,6 +122,9 @@ internal static class CommandLine
     }
 
     static Argument<string> Id() => new("id") { Description = "Instance id from 'start' or 'list', such as rs-3." };
+
+    static Option<string?> SaveTo() =>
+        new("--save-to") { Description = "Folder to save the log in, under RobotStudio's own file name. Created if missing." };
 
     static Option<int> Seconds(string name, string description, int value)
     {
@@ -134,6 +151,14 @@ internal static class CommandLine
     }
 
     void WriteJson(object value) => output.WriteLine(JsonSerializer.Serialize(value, Json));
+
+    // One object per line, so a script can act on the pid without waiting for the log.
+    void WriteEvent(string name, InstanceView instance)
+    {
+      var line = new JsonObject { ["event"] = name };
+      foreach (var (key, value) in JsonSerializer.SerializeToNode(instance, Json)!.AsObject()) line[key] = value?.DeepClone();
+      output.WriteLine(line.ToJsonString(JsonLine));
+    }
 
     void WriteTable(IReadOnlyList<InstanceView> instances)
     {

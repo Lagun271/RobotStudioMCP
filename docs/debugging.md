@@ -38,7 +38,7 @@ Have the source file and the text of the line ready before you start, and send s
    $rs.Id
    ```
 
-   Don't use `--json` here, since it answers only at the end.
+   With `--json` the first line is instead a JSON object with `pid`.
 
 2. Attach: `debug_attach` with the pid. RobotStudio keeps running.
 3. Set the breakpoint: `set_breakpoint` with `file` and `content`, the text of the line. It is reported as unverified until the add-in loads, and even after it has stopped there. It still works.

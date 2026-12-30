@@ -68,12 +68,13 @@ rsctl log rs-1 --tail 50
 rsctl stop rs-1
 ```
 
-- `start` always starts a new RobotStudio. It prints the id and pid at once, so a script can attach a debugger before add-ins load, and then the log on the next line when it is found. With `--json` it prints one result at the end. Both options can be left out.
+- `start` always starts a new RobotStudio. It prints the id and pid at once, so a script can attach a debugger before add-ins load, and then the log on the next line when it is found. All options can be left out. RobotStudio gets its `/LoadAddins` switch unless `--no-load-addins`.
 - `list` shows every running RobotStudio, also those `rsctl` did not start. `abandoned` means that the Claude process that started it is gone. `--all` adds closed ones.
 - `log` prints the log of that instance, also after RobotStudio has moved it or closed. `--path` prints only where it is.
 - `stop` closes that instance and saves its log. It refuses to close one that someone else started, unless `--force`, and leaves it running if it does not close in time, for example because of a save dialog, unless `--kill`.
+- `--save-to <folder>`, for `log` and `stop`, saves the log in a folder of your choice under RobotStudio's own file name. With `stop` it includes the last lines, written while closing.
 
-All commands take `--json`. The owner is Claude Code's session id (`CLAUDE_CODE_SESSION_ID`), or `RSCTL_OWNER` if set. Instances and saved logs are kept in `%LOCALAPPDATA%\rsctl`, closed ones for 14 days.
+All commands take `--json` and print one result, except `start`, which prints one JSON object per line: `"event": "started"` at once with the pid, then `"event": "log"` with `logPath` when the log is found, or `null` if it was not. The owner is Claude Code's session id (`CLAUDE_CODE_SESSION_ID`), or `RSCTL_OWNER` if set. Instances and saved logs are kept in `%LOCALAPPDATA%\rsctl`, closed ones for 14 days.
 
 `rsctl` does not judge whether an add-in loaded or debug it. See [`docs/addin-not-loading.md`](docs/addin-not-loading.md) for reading the log, and [`docs/debugging.md`](docs/debugging.md) for stopping at a breakpoint without Visual Studio, also in startup code.
 

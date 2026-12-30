@@ -63,6 +63,19 @@ internal sealed class LogFiles(RsCtlPaths paths)
     return File.Exists(saved) ? saved : null;
   }
 
+  /// <summary>Copies the log to a folder of the user's choice, under the name RobotStudio gave it.</summary>
+  public string? CopyTo(Instance instance, string folder)
+  {
+    if (Find(instance) is not { } source) return null;
+    var target = Path.Combine(Path.GetFullPath(folder), instance.LogFileName!);
+    if (string.Equals(source, target, StringComparison.OrdinalIgnoreCase)) return target;
+    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+    using var input = OpenShared(source);
+    using var output = File.Create(target);
+    input.CopyTo(output);
+    return target;
+  }
+
   public static string? ReadSessionId(string path)
   {
     const string key = "SessionId=";

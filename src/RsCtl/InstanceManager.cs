@@ -16,7 +16,7 @@ internal sealed class InstanceManager(IRobotStudioSystem system, RsCtlPaths path
   /// </summary>
   public async Task<InstanceView> StartAsync(
       string? stationPath, string? addinPath, string? exePath, TimeSpan logTimeout,
-      Action<InstanceView>? onStarted = null, CancellationToken cancellationToken = default)
+      Action<InstanceView>? onStarted = null, bool loadAddins = true, CancellationToken cancellationToken = default)
   {
     stationPath = ExistingFile(stationPath, "station");
     addinPath = ExistingFile(addinPath, "add-in");
@@ -35,7 +35,7 @@ internal sealed class InstanceManager(IRobotStudioSystem system, RsCtlPaths path
     var instance = new Instance
     {
       Id = _store.NextId(),
-      Process = system.Start(exePath, Arguments(stationPath, addinPath)),
+      Process = system.Start(exePath, Arguments(stationPath, addinPath, loadAddins)),
       Owner = me,
       StationPath = stationPath,
       AddinPath = addinPath,
@@ -79,12 +79,18 @@ internal sealed class InstanceManager(IRobotStudioSystem system, RsCtlPaths path
             : $"The log of {instance.Id} ({instance.LogFileName}) is gone.");
   }
 
+  public string SaveLog(string id, string folder)
+  {
+    FindLog(id); // Explains why, if there is none.
+    return _logs.CopyTo(Get(id), folder) ?? throw new RsCtlException($"The log of {id} is gone.");
+  }
+
   /// <summary>Closes one instance. Never touches one that another owner started unless <paramref name="force"/>.</summary>
   public async Task<StopResult> StopAsync(
-      string id, bool kill, bool force, TimeSpan timeout, CancellationToken cancellationToken = default)
+      string id, bool kill, bool force, TimeSpan timeout, string? saveTo = null, CancellationToken cancellationToken = default)
   {
     var instance = Get(id);
-    if (instance.ClosedUtc is not null) return new StopResult(instance.Id, false, false, _logs.SaveCopy(instance));
+    if (instance.ClosedUtc is not null) return new StopResult(instance.Id, false, false, SaveLogs());
 
     if (!IsMine(instance) && !force)
     {
@@ -92,6 +98,8 @@ internal sealed class InstanceManager(IRobotStudioSystem system, RsCtlPaths path
           $"{instance.Id} was started by {instance.Owner.Id ?? "someone without an owner id"}, not by you. " +
           "Nothing was closed. Use --force only if the person in charge has said it may be closed.");
     }
+
+    if (saveTo is not null) Directory.CreateDirectory(saveTo); // Fail before closing, not after.
 
     // Before closing too, in case another RobotStudio starts and clears finished logs right after.
     _logs.SaveCopy(instance);
@@ -116,17 +124,24 @@ internal sealed class InstanceManager(IRobotStudioSystem system, RsCtlPaths path
       }
     }
 
-    var saved = _logs.SaveCopy(instance);
+    // Our own copy first, so that a failing --save-to can be tried again.
+    _logs.SaveCopy(instance);
     _store.Save(instance with { ClosedUtc = DateTime.UtcNow });
-    return new StopResult(instance.Id, true, killed, saved);
+    return new StopResult(instance.Id, true, killed, SaveLogs());
+
+    string? SaveLogs()
+    {
+      var own = _logs.SaveCopy(instance);
+      return saveTo is null ? own : _logs.CopyTo(instance, saveTo);
+    }
   }
 
-  internal static string Arguments(string? stationPath, string? addinPath)
+  internal static string Arguments(string? stationPath, string? addinPath, bool loadAddins)
   {
     var parts = new List<string>();
     if (stationPath is not null) parts.Add($"\"{stationPath}\"");
     if (addinPath is not null) parts.Add($"/addin:\"{addinPath}\"");
-    parts.Add("/LoadAddins");
+    if (loadAddins) parts.Add("/LoadAddins");
     return string.Join(' ', parts);
   }
 
