@@ -20,7 +20,12 @@ You need a Debug build with its `.pdb` file, and a debugger that can attach to a
 
    ```powershell
    $rsPid = 17440
-   while ((Get-Process -Id $rsPid -ErrorAction Stop).Modules.ModuleName -notcontains 'coreclr.dll') { Start-Sleep -Milliseconds 100 }
+   $rs = Get-Process -Id $rsPid
+   while (-not $rs.HasExited) {
+     $rs.Refresh()
+     try { if ($rs.Modules.ModuleName -contains 'coreclr.dll') { break } } catch { }  # not readable yet
+     Start-Sleep -Milliseconds 100
+   }
    ```
 
 3. Attach: `debug_attach` with the pid. RobotStudio keeps running.
