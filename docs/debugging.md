@@ -6,6 +6,8 @@ You need a Debug build with its `.pdb` file, and a debugger that can attach to a
 
 ## Steps
 
+Have the source file and the text of the line ready before you start, and send steps 2 to 4 right after each other: the add-in loads within seconds.
+
 1. Start RobotStudio with the add-in. The first line has the pid and comes at once; the command then goes on until it has found the log.
 
    ```
@@ -14,25 +16,35 @@ You need a Debug build with its `.pdb` file, and a debugger that can attach to a
    log C:\ProgramData\ABB\RobotStudio\UsageLogs\RobotStudio-....rslog
    ```
 
-   A script should act on the first line without waiting for the command to end. Don't use `--json` here, since it answers only at the end.
-
-2. Wait until .NET has loaded in the process:
+   Claude Code shows a command's output only when the command has ended. So run it in the background, read the pid from the first line, and wait until .NET has loaded in the process, all in one script:
 
    ```powershell
-   $rsPid = 17440
-   $rs = Get-Process -Id $rsPid
+   $out = "$env:TEMP\rsctl-start.txt"
+   Remove-Item $out -ErrorAction Ignore
+   $start = Start-Process rsctl 'start --addin "C:\my-addin\bin\Debug\net10.0-windows\My.rsaddin"' -RedirectStandardOutput $out -WindowStyle Hidden -PassThru
+   do {
+     Start-Sleep -Milliseconds 50
+     $ended = $start.HasExited
+     $first = Get-Content $out -ErrorAction Ignore | Select-Object -First 1
+   } until ($first -match 'pid (\d+)' -or $ended)
+   if (-not ($first -match 'pid (\d+)')) { throw 'rsctl start failed. Run it directly to see why.' }
+
+   $rs = Get-Process -Id $Matches[1]
    while (-not $rs.HasExited) {
      $rs.Refresh()
      try { if ($rs.Modules.ModuleName -contains 'coreclr.dll') { break } } catch { }  # not readable yet
      Start-Sleep -Milliseconds 100
    }
+   $rs.Id
    ```
 
-3. Attach: `debug_attach` with the pid. RobotStudio keeps running.
-4. Set the breakpoint: `set_breakpoint` with `file` and `content`, the text of the line. It is reported as unverified until the add-in loads, and even after it has stopped there. It still works.
-5. Wait for it: `wait_for_any_stop` with `timeoutMs`, for example 50000.
-6. Look around with `get_callstack`, `get_scopes` and `get_variables`, then let RobotStudio go on with `continue`.
-7. End with `debug_stop`. **This closes RobotStudio**, so save the station first. `rsctl log rs-1` still works afterwards.
+   Don't use `--json` here, since it answers only at the end.
+
+2. Attach: `debug_attach` with the pid. RobotStudio keeps running.
+3. Set the breakpoint: `set_breakpoint` with `file` and `content`, the text of the line. It is reported as unverified until the add-in loads, and even after it has stopped there. It still works.
+4. Wait for it: `wait_for_any_stop` with `timeoutMs`, for example 50000.
+5. Look around with `get_callstack`, `get_scopes` and `get_variables`, then let RobotStudio go on with `continue`.
+6. End with `debug_stop`. **This closes RobotStudio**, so save the station first. `rsctl log rs-1` still works afterwards.
 
 ## Good to know
 
@@ -41,4 +53,4 @@ You need a Debug build with its `.pdb` file, and a debugger that can attach to a
 
 ## What has been tried
 
-With RobotStudio 2026.4 and ClrVoyant 0.2.0, attaching early stopped on the first line of `AddinMain`, once, in one small add-in. RobotStudio was then started directly, not with `rsctl start`; that combination has not been tried yet.
+With RobotStudio 2026.4 and ClrVoyant 0.2.0, attaching right after `rsctl start` stopped on the first line of `AddinMain` in one small add-in, in the one run made. The pid came after 0.3 seconds, the breakpoint was set 4.4 seconds after RobotStudio started, and it was hit after 10.6 seconds. Larger add-ins have not been tried.
