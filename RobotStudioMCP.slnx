@@ -4,8 +4,10 @@
     <Project Path="src/RobotStudioMCP.AddinServer/RobotStudioMCP.AddinServer.csproj" />
     <Project Path="src/RobotStudioMCP.Core.Station/RobotStudioMCP.Core.Station.csproj" />
     <Project Path="src/RobotStudioMCP.Watchdog/RobotStudioMCP.Watchdog.csproj" />
+    <Project Path="src/RsCtl/RsCtl.csproj" />
   </Folder>
   <Folder Name="/test/">
     <Project Path="test/RobotStudioMCP.Watchdog.Tests/RobotStudioMCP.Watchdog.Tests.csproj" />
+    <Project Path="test/RsCtl.Tests/RsCtl.Tests.csproj" />
   </Folder>
 </Solution>
