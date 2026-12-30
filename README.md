@@ -75,7 +75,9 @@ rsctl stop rs-1
 
 All commands take `--json`. The owner is Claude Code's session id (`CLAUDE_CODE_SESSION_ID`), or `RSCTL_OWNER` if set. Instances and saved logs are kept in `%LOCALAPPDATA%\rsctl`, closed ones for 14 days.
 
-`rsctl` does not judge whether an add-in loaded; look for `AddinLoaded` in the log. Chats that open the same station need separate copies of it, including its virtual controllers: a copied station can still point to the controllers of the original.
+`rsctl` does not judge whether an add-in loaded or debug it. See [`docs/addin-not-loading.md`](docs/addin-not-loading.md) for reading the log, and [`docs/debugging.md`](docs/debugging.md) for stopping at a breakpoint without Visual Studio, also in startup code.
+
+Chats that open the same station need separate copies of it, including its virtual controllers: a copied station can still point to the controllers of the original.
 
 ## Learn more
 
