@@ -82,6 +82,23 @@ public sealed class InstanceManagerTests
   }
 
   [TestMethod]
+  public async Task Start_ReportsThePidBeforeTheLogExists()
+  {
+    _system.CreatesLog = false;
+    InstanceView? early = null;
+
+    var started = await _chatA.StartAsync(null, null, null, Long, onStarted: i =>
+    {
+      early = i;
+      _system.CreateLog(_system.RunningRobotStudios().Single());
+    });
+
+    Assert.IsNull(early!.LogPath);
+    Assert.AreEqual(started.Pid, early.Pid);
+    StringAssert.EndsWith(started.LogPath, $"RobotStudio-{started.Pid}.rslog");
+  }
+
+  [TestMethod]
   public async Task Log_FollowsTheFileWhenRobotStudioMovesIt()
   {
     var started = await Start(_chatA);
@@ -228,7 +245,9 @@ public sealed class InstanceManagerTests
     Assert.AreEqual(0, await Run("stop", "rs-1"));
     Assert.AreEqual(1, await Run("log", "rs-7"));
 
-    StringAssert.StartsWith(output.ToString(), "rs-1  pid ");
+    var lines = output.ToString().Split(Environment.NewLine);
+    StringAssert.StartsWith(lines[0], "rs-1  pid ");
+    StringAssert.StartsWith(lines[1], "log ");
     StringAssert.Contains(output.ToString(), "\"state\": \"running\"");
     StringAssert.Contains(output.ToString(), "log of ");
     StringAssert.Contains(output.ToString(), "rs-1 closed. Log saved: ");

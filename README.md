@@ -68,7 +68,7 @@ rsctl log rs-1 --tail 50
 rsctl stop rs-1
 ```
 
-- `start` always starts a new RobotStudio and prints its id. Both options can be left out.
+- `start` always starts a new RobotStudio. It prints the id and pid at once, so a script can attach a debugger before add-ins load, and then the log on the next line when it is found. With `--json` it prints one result at the end. Both options can be left out.
 - `list` shows every running RobotStudio, also those `rsctl` did not start. `abandoned` means that the Claude process that started it is gone. `--all` adds closed ones.
 - `log` prints the log of that instance, also after RobotStudio has moved it or closed. `--path` prints only where it is.
 - `stop` closes that instance and saves its log. It refuses to close one that someone else started, unless `--force`, and leaves it running if it does not close in time, for example because of a save dialog, unless `--kill`.

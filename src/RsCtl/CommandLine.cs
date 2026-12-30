@@ -29,14 +29,17 @@ internal static class CommandLine
       var addin = new Option<string?>("--addin") { Description = "Extra .rsaddin file to load, in the same folder as its built assembly." };
       var exe = new Option<string?>("--exe") { Description = "RobotStudio.exe to start. Default: the newest installed version." };
       var timeout = Seconds("--timeout", "Seconds to wait for RobotStudio to create its log.", 60);
-      var command = new Command("start", "Start a new RobotStudio and print its id.") { station, addin, exe, timeout };
+      var command = new Command("start", "Start a new RobotStudio. Prints its id and pid at once, then its log when found.") { station, addin, exe, timeout };
       command.SetAction((parsed, cancellationToken) => Run(async () =>
       {
+        var asJson = parsed.GetValue(json);
         var started = await manager.StartAsync(
             parsed.GetValue(station), parsed.GetValue(addin), parsed.GetValue(exe),
-            TimeSpan.FromSeconds(parsed.GetValue(timeout)), cancellationToken);
-        if (parsed.GetValue(json)) WriteJson(started);
-        else output.WriteLine($"{started.Id}  pid {started.Pid}  log {started.LogPath ?? "not found yet"}");
+            TimeSpan.FromSeconds(parsed.GetValue(timeout)),
+            onStarted: i => { if (!asJson) output.WriteLine($"{i.Id}  pid {i.Pid}"); },
+            cancellationToken);
+        if (asJson) WriteJson(started);
+        else output.WriteLine($"log {started.LogPath ?? "not found yet"}");
       }));
       return command;
     }

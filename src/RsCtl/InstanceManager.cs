@@ -10,11 +10,13 @@ internal sealed class InstanceManager(IRobotStudioSystem system, RsCtlPaths path
   private readonly LogFiles _logs = new(paths);
 
   /// <summary>
-  /// Starts a new RobotStudio and waits until its log is known. One start at a time: log file names only
-  /// have whole seconds, so two simultaneous starts could otherwise end up with the same name.
+  /// Starts a new RobotStudio and waits until its log is known. <paramref name="onStarted"/> gets the instance
+  /// as soon as the process exists, so a debugger can attach before add-ins load. One start at a time: log file
+  /// names only have whole seconds, so two simultaneous starts could otherwise end up with the same name.
   /// </summary>
   public async Task<InstanceView> StartAsync(
-      string? stationPath, string? addinPath, string? exePath, TimeSpan logTimeout, CancellationToken cancellationToken = default)
+      string? stationPath, string? addinPath, string? exePath, TimeSpan logTimeout,
+      Action<InstanceView>? onStarted = null, CancellationToken cancellationToken = default)
   {
     stationPath = ExistingFile(stationPath, "station");
     addinPath = ExistingFile(addinPath, "add-in");
@@ -39,6 +41,7 @@ internal sealed class InstanceManager(IRobotStudioSystem system, RsCtlPaths path
       AddinPath = addinPath,
     };
     _store.Save(instance); // At once: the owner can't be worked out from Windows afterwards.
+    onStarted?.Invoke(View(instance));
 
     var deadline = DateTime.UtcNow + logTimeout;
     while (instance.LogFileName is null && DateTime.UtcNow < deadline)
